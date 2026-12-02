@@ -76,6 +76,37 @@ struct CfgValGetResponse {
     cfg_data: [u8; 0],
 }
 
+/// Deletes configuration items from the layers that keep them across a reset: battery-backed RAM
+/// and Flash.
+///
+/// This message is limited to containing a maximum of 64 key IDs. The receiver answers with
+/// UBX-ACK-ACK, or UBX-ACK-NAK if the layers or keys are not valid.
+#[ubx_packet_send]
+#[ubx(
+  class = 0x06,
+  id = 0x8c,
+  max_payload_len = 260, // 4 + sizeof(u32) * MAX_CFG_KEYS
+)]
+struct CfgValDel<'a> {
+    /// Message version
+    version: u8,
+    /// The layers from which the configuration items should be deleted
+    #[ubx(map_type = CfgLayerDel)]
+    layers: u8,
+    reserved1: u16,
+    cfg_keys: &'a [CfgKey],
+}
+
+#[ubx_extend_bitflags]
+#[ubx(from, into_raw, rest_reserved)]
+bitflags! {
+    /// A mask describing where configuration is deleted.
+    pub struct CfgLayerDel: u8 {
+        const BBR = 0b010;
+        const FLASH = 0b100;
+    }
+}
+
 /// The [CfgLayerGet] enum is used to specify the configuration layer to read from.
 /// The configuration system in the ublox device is stacked, so a property
 /// may be empty for a particular layer and you will receive a NAK.
