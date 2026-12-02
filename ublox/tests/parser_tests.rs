@@ -1346,3 +1346,97 @@ fn test_ack_ack_to_owned_can_be_moved_proto33() {
         _ => panic!(),
     };
 }
+
+const MON_SYS_BYTES: [u8; 32] = [
+    0xb5, 0x62, 0x0a, 0x39, 0x18, 0x00, 0x01, 0x06, 0x0c, 0x28, 0x1e, 0x23, 0x05, 0x09, 0x10, 0x0e,
+    0x00, 0x00, 0x01, 0x00, 0x02, 0x00, 0x03, 0x00, 0xfb, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x4d,
+];
+
+const MON_SYS_SHORT_BYTES: [u8; 31] = [
+    0xb5, 0x62, 0x0a, 0x39, 0x17, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x5a, 0x17,
+];
+
+#[cfg(feature = "ubx_proto27")]
+#[test]
+fn test_mon_sys_proto27() {
+    use ublox::proto27::{PacketRef, Proto27};
+    let mut parser = ublox::Parser::<_, Proto27>::default();
+    let mut it = parser.consume_ubx(&MON_SYS_BYTES);
+    match it.next() {
+        Some(Ok(UbxPacket::Proto27(PacketRef::MonSys(sys)))) => {
+            assert_eq!(sys.msg_ver(), 1);
+            assert_eq!(sys.boot_type(), 6);
+            assert_eq!((sys.cpu_load(), sys.cpu_load_max()), (12, 40));
+            assert_eq!((sys.mem_usage(), sys.mem_usage_max()), (30, 35));
+            assert_eq!((sys.io_usage(), sys.io_usage_max()), (5, 9));
+            assert_eq!(sys.run_time(), 3600);
+            assert_eq!(
+                (sys.notice_count(), sys.warn_count(), sys.error_count()),
+                (1, 2, 3)
+            );
+            assert_eq!(sys.temp_value(), -5);
+        },
+        other => panic!("expected MON-SYS, got {other:?}"),
+    }
+}
+
+#[cfg(feature = "ubx_proto31")]
+#[test]
+fn test_mon_sys_proto31() {
+    use ublox::proto31::{PacketRef, Proto31};
+    let mut parser = ublox::Parser::<_, Proto31>::default();
+    let mut it = parser.consume_ubx(&MON_SYS_BYTES);
+    match it.next() {
+        Some(Ok(UbxPacket::Proto31(PacketRef::MonSys(sys)))) => {
+            assert_eq!(sys.msg_ver(), 1);
+            assert_eq!(sys.boot_type(), 6);
+            assert_eq!((sys.cpu_load(), sys.cpu_load_max()), (12, 40));
+            assert_eq!((sys.mem_usage(), sys.mem_usage_max()), (30, 35));
+            assert_eq!((sys.io_usage(), sys.io_usage_max()), (5, 9));
+            assert_eq!(sys.run_time(), 3600);
+            assert_eq!(
+                (sys.notice_count(), sys.warn_count(), sys.error_count()),
+                (1, 2, 3)
+            );
+            assert_eq!(sys.temp_value(), -5);
+        },
+        other => panic!("expected MON-SYS, got {other:?}"),
+    }
+}
+
+#[cfg(feature = "ubx_proto33")]
+#[test]
+fn test_mon_sys_proto33() {
+    use ublox::proto33::{PacketRef, Proto33};
+    let mut parser = ublox::Parser::<_, Proto33>::default();
+    let mut it = parser.consume_ubx(&MON_SYS_BYTES);
+    match it.next() {
+        Some(Ok(UbxPacket::Proto33(PacketRef::MonSys(sys)))) => {
+            assert_eq!(sys.msg_ver(), 1);
+            assert_eq!(sys.boot_type(), 6);
+            assert_eq!((sys.cpu_load(), sys.cpu_load_max()), (12, 40));
+            assert_eq!((sys.mem_usage(), sys.mem_usage_max()), (30, 35));
+            assert_eq!((sys.io_usage(), sys.io_usage_max()), (5, 9));
+            assert_eq!(sys.run_time(), 3600);
+            assert_eq!(
+                (sys.notice_count(), sys.warn_count(), sys.error_count()),
+                (1, 2, 3)
+            );
+            assert_eq!(sys.temp_value(), -5);
+        },
+        other => panic!("expected MON-SYS, got {other:?}"),
+    }
+}
+
+#[cfg(feature = "ubx_proto33")]
+#[test]
+fn test_mon_sys_of_the_wrong_length_proto33() {
+    use ublox::proto33::{PacketRef, Proto33};
+    let mut parser = ublox::Parser::<_, Proto33>::default();
+    let mut it = parser.consume_ubx(&MON_SYS_SHORT_BYTES);
+    assert!(matches!(
+        it.next(),
+        Some(Ok(UbxPacket::Proto33(PacketRef::Unknown(_))))
+    ));
+}
