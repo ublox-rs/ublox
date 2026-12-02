@@ -71,7 +71,7 @@ struct CfgValGetResponse {
         map_type = CfgValIter,
         from = CfgValIter::new,
         may_fail,
-        is_valid = CfgValIter::is_valid,
+        is_valid = CfgValIter::is_valid_list,
     )]
     cfg_data: [u8; 0],
 }
@@ -107,6 +107,10 @@ impl<'a> CfgValIter<'a> {
     fn is_valid(bytes: &[u8]) -> bool {
         // we need at least 5 bytes for a key id (4) + val (1)
         bytes.len() >= 5
+    }
+
+    fn is_valid_list(bytes: &[u8]) -> bool {
+        bytes.is_empty() || Self::is_valid(bytes)
     }
 }
 
