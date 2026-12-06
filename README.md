@@ -153,6 +153,11 @@ Enable support for uBlox protocol 31 messages.
 
 Enable support for uBlox protocol 33 messages.
 
+### `sfrbx-gps-lnav`
+
+Provides full interpration of the GPS and QZSS L1 C/A navigation subframes.
+This is useful for applications that want access to raw information provided by the receiver.
+
 # Minimum Supported Rust Version
 
 The library crate will support at least the previous year's Rust compilers. Currently, the MSRV is `1.88.0`. Note that, as we are pre-1.0, breaking the MSRV will not force a minor update - the MSRV can change in a patch update.
