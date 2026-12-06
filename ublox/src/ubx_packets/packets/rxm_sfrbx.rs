@@ -6,6 +6,12 @@ use {super::SerializeUbxPacketFields, crate::serde::ser::SerializeMap};
 use crate::{error::ParserError, UbxPacketMeta};
 use ublox_derive::ubx_packet_recv;
 
+// #[cfg(feature = "sfrbx-gps-lnav")]
+// use num_traits::ToBytes;
+
+/// Raw navigation messages wrapped as RXM-SFRBX messages.
+/// We provide interpretation methods for some of the underlying protocols,
+/// for direct exploitation.
 #[ubx_packet_recv]
 #[ubx(class = 0x02, id = 0x13, max_payload_len = 72)]
 struct RxmSfrbx {
@@ -66,31 +72,39 @@ impl core::iter::Iterator for DwrdIter<'_> {
     }
 }
 
-#[cfg(feature = "sfrbx-gps")]
-use gnss_protos::{GpsDataByte, GpsQzssDecoder, GpsQzssFrame};
+#[cfg(feature = "sfrbx-gps-lnav")]
+use gnss_protos::gps::lnav::{GpsQzssLnavSubfDecoder, GpsQzssLnavSubframe};
 
+/// All known [RxmSfrbxInterpretation]s, which are gated under specific
+/// protocol support.
 #[derive(Debug, Clone)]
-pub enum RxmSfrbxInterpreted {
-    /// [GpsQzssFrame]
-    #[cfg(feature = "sfrbx-gps")]
-    GpsQzss(GpsQzssFrame),
+pub enum RxmSfrbxInterpretation {
+    /// GPS or QZSS L1 C/A [GpsQzssLnavSubframe]
+    #[cfg(feature = "sfrbx-gps-lnav")]
+    GpsQzssLnavSubf(GpsQzssLnavSubframe),
 }
 
 impl RxmSfrbxRef<'_> {
     /// Try to interpret the RXM-SFRBX inner frame (when supported/known).
-    pub fn interpret(&self) -> Option<RxmSfrbxInterpreted> {
+    pub fn interpret(&self) -> Option<RxmSfrbxInterpretation> {
         // interpretation is GNSS dependent
         match self.gnss_id() {
+            // GPS and QZSS subframe (UBX-M8 etc.. p50): 10 words, 6s period
             0 | 5 => {
-                #[cfg(feature = "sfrbx-gps")]
+                #[cfg(feature = "sfrbx-gps-lnav")]
                 {
-                    let decoded = self.gps_qzss_decoding()?;
-                    Some(RxmSfrbxInterpreted::GpsQzss(decoded))
+                    let sbf = self.to_gps_qzss_lnav_subf()?;
+                    Some(RxmSfrbxInterpretation::GpsQzssLnavSubf(sbf))
                 }
-                #[cfg(not(feature = "sfrbx-gps"))]
+                #[cfg(not(feature = "sfrbx-gps-lnav"))]
                 {
                     None
                 }
+            },
+            // Galileo E1OS I-NAV (UBX-M8 etc.. p50): 8 words, 2s period
+            2 => {
+                // Galileo: TODO
+                None
             },
             _ => {
                 // either not supported or not applicable
@@ -99,28 +113,26 @@ impl RxmSfrbxRef<'_> {
         }
     }
 
-    #[cfg(feature = "sfrbx-gps")]
-    /// [GpsQzssFrame] interpretation attempt, from parsed UBX-SFRBX data.
-    fn gps_qzss_decoding(&self) -> Option<GpsQzssFrame> {
-        let mut decoder = GpsQzssDecoder::default().without_parity_verification();
+    /// Tries to interpret a [GpsQzssLnavSubframe] from bytes wrapped as UBX-SFRBX message.
+    /// Correct signal and satellite identification must have taken place before hand.
+    #[cfg(feature = "sfrbx-gps-lnav")]
+    fn to_gps_qzss_lnav_subf(&self) -> Option<GpsQzssLnavSubframe> {
+        // requires 8x32 bit allocation:
+        // the only option to avoid this allocation is to propose a propre decoder.
+        // RXMSFRBX also swapped the GPS/QZSS message endianness.. so we take care of that.
+        let bytes: Vec<u8> = self.dwrd().flat_map(u32::to_be_bytes).collect();
 
-        for byte in self.dwrd() {
-            let bytes = byte.to_be_bytes();
+        // it is not possible to run parity verification
+        // on the bytes provided by RXM-SFRBX messages,
+        // due to have shifted and the Parity verification cannot run on GPS/QZSS L1 UBX SFRBX
+        // because the UBX firmware shifted and stripped some of the information.
+        // This verification is also pointless because the ASIC firmware would
+        // not consider nor publish frames that came with invalid parity bits.
+        let mut decoder = GpsQzssLnavSubfDecoder::default().without_parity_verification();
 
-            let gps_bytes = [
-                GpsDataByte::MsbPadded(bytes[0]),
-                GpsDataByte::Byte(bytes[1]),
-                GpsDataByte::Byte(bytes[2]),
-                GpsDataByte::Byte(bytes[3]),
-            ];
+        let (_, subf) = decoder.decode(&bytes, 0);
+        let subf = subf?;
 
-            for gps_byte in gps_bytes {
-                if let Some(decoded) = decoder.parse(gps_byte) {
-                    return Some(decoded);
-                }
-            }
-        }
-
-        None
+        Some(subf)
     }
 }
