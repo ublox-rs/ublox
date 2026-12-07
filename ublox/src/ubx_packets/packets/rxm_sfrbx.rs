@@ -3,6 +3,14 @@ use crate::FieldIter;
 #[cfg(feature = "serde")]
 use {super::SerializeUbxPacketFields, crate::serde::ser::SerializeMap};
 
+#[cfg(feature = "sfrbx-gps-lnav")]
+use gnss_protos::gps::lnav::{
+    GpsQzssLnavSubfDecoder, GpsQzssLnavSubframe, GPS_LNAV_SUBFRAME_WORDS, GPS_LNAV_WORD_BITS,
+};
+
+#[cfg(feature = "sfrbx-gps-lnav")]
+const SFRBX_GPS_LNAV_WORD_MASK: u32 = 0x3FFF_FFFF;
+
 use crate::{error::ParserError, UbxPacketMeta};
 use ublox_derive::ubx_packet_recv;
 
@@ -72,9 +80,6 @@ impl core::iter::Iterator for DwrdIter<'_> {
     }
 }
 
-#[cfg(feature = "sfrbx-gps-lnav")]
-use gnss_protos::gps::lnav::{GpsQzssLnavSubfDecoder, GpsQzssLnavSubframe};
-
 /// All known [RxmSfrbxInterpretation]s, which are gated under specific
 /// protocol support.
 #[derive(Debug, Clone)]
@@ -117,22 +122,38 @@ impl RxmSfrbxRef<'_> {
     /// Correct signal and satellite identification must have taken place before hand.
     #[cfg(feature = "sfrbx-gps-lnav")]
     fn to_gps_qzss_lnav_subf(&self) -> Option<GpsQzssLnavSubframe> {
-        // requires 8x32 bit allocation:
-        // the only option to avoid this allocation is to propose a propre decoder.
-        // RXMSFRBX also swapped the GPS/QZSS message endianness.. so we take care of that.
-        let bytes: Vec<u8> = self.dwrd().flat_map(u32::to_be_bytes).collect();
+        // Although unecessary & pointless, this re-verifies the parity bits.
+        // The UBlox ASIC would not consider frames received with invalid parity.
+        let mut decoder = GpsQzssLnavSubfDecoder::default();
 
-        // it is not possible to run parity verification
-        // on the bytes provided by RXM-SFRBX messages,
-        // due to have shifted and the Parity verification cannot run on GPS/QZSS L1 UBX SFRBX
-        // because the UBX firmware shifted and stripped some of the information.
-        // This verification is also pointless because the ASIC firmware would
-        // not consider nor publish frames that came with invalid parity bits.
-        let mut decoder = GpsQzssLnavSubfDecoder::default().without_parity_verification();
+        let mut num_words = 0;
+        let mut previous = 0;
+        let mut subframe = None;
 
-        let (_, subf) = decoder.decode(&bytes, 0);
-        let subf = subf?;
+        for word in self.dwrd().take(GPS_LNAV_SUBFRAME_WORDS) {
+            num_words += 1;
 
-        Some(subf)
+            let word = word & SFRBX_GPS_LNAV_WORD_MASK;
+
+            let on_air = if previous & 0x1 == 0x1 {
+                !word & SFRBX_GPS_LNAV_WORD_MASK
+            } else {
+                word
+            };
+
+            previous = on_air;
+
+            for bit in (0..GPS_LNAV_WORD_BITS).rev() {
+                if let Some(decoded) = decoder.push_bit((on_air >> bit) & 0x1 == 1) {
+                    subframe = Some(decoded);
+                }
+            }
+        }
+
+        if num_words < GPS_LNAV_SUBFRAME_WORDS {
+            return None;
+        }
+
+        subframe
     }
 }
