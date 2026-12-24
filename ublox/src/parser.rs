@@ -605,19 +605,20 @@ impl<T: UnderlyingBuffer, P: UbxProtocol> UbxRtcmNmeaParserIter<'_, T, P> {
 
                     // try to extract the packet if its length was found,
                     // otherwise check if NMEA string has to be discarded
-                    return if let Some(len) = pack_len {
-                        extract_packet_nmea(&mut self.buf, len)
-                    } else {
-                        if self.find_sync(1) != NextSync::None {
-                            // found another packet before the end of the NMEA sentence,
-                            // drain NMEA sync char
-                            self.buf.drain(1);
-                        } else if self.buf.len() > NMEA_MAX_SENTENCE_LENGTH {
-                            // maximum NMEA length exceeded, clear buffer
-                            self.buf.clear();
-                        }
-                        None
-                    };
+                    if let Some(len) = pack_len {
+                        return extract_packet_nmea(&mut self.buf, len);
+                    }
+                    if self.find_sync(1) != NextSync::None {
+                        // found another packet before the end of the NMEA sentence,
+                        // drain NMEA sync char and continue with the other packet
+                        self.buf.drain(1);
+                        continue;
+                    }
+                    if self.buf.len() > NMEA_MAX_SENTENCE_LENGTH {
+                        // maximum NMEA length exceeded, clear buffer
+                        self.buf.clear();
+                    }
+                    return None;
                 },
                 NextSync::None => {
                     self.buf.clear();
@@ -666,6 +667,29 @@ mod test {
 
     #[cfg(feature = "alloc")]
     use alloc::vec;
+
+    #[cfg(feature = "ubx_proto23")]
+    #[test]
+    fn incomplete_nmea_does_not_hide_following_packet() {
+        use crate::proto23::{PacketRef, Proto23};
+
+        // The end of the NMEA sentence was lost, a complete UBX packet follows
+        let mut bytes = [0; 26];
+        bytes[..16].copy_from_slice(b"$GNRMC,181604.00");
+        bytes[16..].copy_from_slice(&[0xb5, 0x62, 0x5, 0x1, 0x2, 0x0, 0x4, 0x5, 0x11, 0x38]);
+
+        let mut parser = ParserBuilder::new()
+            .with_protocol::<Proto23>()
+            .with_fixed_buffer::<64>();
+        let mut it = parser.consume_ubx_rtcm_nmea(&bytes);
+        assert!(matches!(
+            it.next(),
+            Some(Ok(AnyPacketRef::Ubx(UbxPacket::Proto23(
+                PacketRef::AckAck(_)
+            ))))
+        ));
+        assert!(it.next().is_none());
+    }
 
     #[cfg(feature = "alloc")]
     #[test]
