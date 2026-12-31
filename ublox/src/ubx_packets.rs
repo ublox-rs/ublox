@@ -2,7 +2,10 @@ pub mod cfg_val;
 pub mod packets;
 mod types;
 
-use crate::{constants::UBX_HEADER_LEN, constants::UBX_SYNC_SIZE, error::MemWriterError};
+use crate::{
+    constants::UBX_CHECKSUM_LEN, constants::UBX_HEADER_LEN, constants::UBX_SYNC_SIZE,
+    error::MemWriterError,
+};
 pub use packets::*;
 pub use types::*;
 
@@ -86,6 +89,32 @@ pub struct UbxUnknownPacketRef<'a> {
     pub payload: &'a [u8],
     pub class: u8,
     pub msg_id: u8,
+}
+
+impl UbxPacketCreator for UbxUnknownPacketRef<'_> {
+    /// Fails with [`MemWriterError::NotEnoughMem`] if the payload does not fit the UBX length field
+    fn create_packet<T: MemWriter>(self, out: &mut T) -> Result<(), MemWriterError<T::Error>> {
+        let len = u16::try_from(self.payload.len()).map_err(|_| MemWriterError::NotEnoughMem)?;
+        out.reserve_allocate(UBX_HEADER_LEN + self.payload.len() + UBX_CHECKSUM_LEN)?;
+
+        let len_bytes = len.to_le_bytes();
+        let header = [
+            crate::constants::UBX_SYNC_CHAR_1,
+            crate::constants::UBX_SYNC_CHAR_2,
+            self.class,
+            self.msg_id,
+            len_bytes[0],
+            len_bytes[1],
+        ];
+        out.write(&header)?;
+        out.write(self.payload)?;
+
+        let mut checksum_calc = UbxChecksumCalc::default();
+        checksum_calc.update(&header[UBX_SYNC_SIZE..]);
+        checksum_calc.update(self.payload);
+        let (ck_a, ck_b) = checksum_calc.result();
+        out.write(&[ck_a, ck_b])
+    }
 }
 
 #[derive(Debug, Clone)]
