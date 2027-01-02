@@ -19,9 +19,10 @@ use crate::ubx_packets::packets::esf_status::EsfSensorType;
 use crate::{error::ParserError, ubx_checksum, UbxPacketMeta};
 use ublox_derive::ubx_packet_recv_send;
 
-const DATA_BITMASK: u32 = 0x7FFFFF;
-const DIRECTION_INDICATOR_BIT: usize = 23;
-const SIGN_BIT: u32 = 0x800000;
+const DATA_FIELD_MASK: u32 = 0xFFFFFF;
+/// Tick counters store an unsigned tick value in bits 0-22 and the direction in bit 23
+const TICK_VALUE_MASK: u32 = 0x7FFFFF;
+const TICK_BACKWARD_BIT: u32 = 0x800000;
 
 /// External Sensor Fusion (ESF) Measurement Data
 ///
@@ -183,19 +184,10 @@ impl core::iter::Iterator for EsfMeasDataIter<'_> {
             Self::Bytes(iter) => {
                 let chunk = iter.next()?;
                 let data = u32::from_le_bytes(chunk[0..Self::BLOCK_SIZE].try_into().ok()?);
-                let mut data_field = (data & DATA_BITMASK) as i32;
-                let backward = ((data >> DIRECTION_INDICATOR_BIT) & 0x01) == 1;
-                // Turn value into valid negative integer representation
-                // This is to handle the case where the data field is negative
-                // and retrieve the correct value as the two's complement
-                if backward {
-                    data_field ^= SIGN_BIT as i32;
-                    data_field = data_field.wrapping_neg();
-                }
-
+                let data_type = (((data >> 24) & 0x3F) as u8).into();
                 Some(EsfMeasData {
-                    data_type: (((data >> 24) & 0x3F) as u8).into(),
-                    data_field,
+                    data_type,
+                    data_field: EsfMeasData::decode_data_field(data_type, data),
                 })
             },
             Self::Slice(iter) => iter.next().cloned(),
@@ -226,13 +218,43 @@ impl EsfMeasData {
     const TYPE_MASK_6: u32 = 0x3F;
     const TYPE_SHIFT: u32 = 24;
 
+    const fn is_tick_counter(data_type: EsfSensorType) -> bool {
+        matches!(
+            data_type,
+            EsfSensorType::FrontLeftWheelTicks
+                | EsfSensorType::FrontRightWheelTicks
+                | EsfSensorType::RearLeftWheelTicks
+                | EsfSensorType::RearRightWheelTicks
+                | EsfSensorType::SpeedTick
+        )
+    }
+
     #[inline]
-    fn encode_magnitude_and_sign(value: i32) -> u32 {
-        let magnitude = (value as u32) & DATA_BITMASK;
-        if value.is_negative() {
-            magnitude ^ SIGN_BIT
+    fn decode_data_field(data_type: EsfSensorType, data: u32) -> i32 {
+        if Self::is_tick_counter(data_type) {
+            let ticks = (data & TICK_VALUE_MASK) as i32;
+            if data & TICK_BACKWARD_BIT != 0 {
+                -ticks
+            } else {
+                ticks
+            }
         } else {
-            magnitude
+            // All other measurements are 24-bit two's complement, extend the sign to 32 bits
+            ((data << 8) as i32) >> 8
+        }
+    }
+
+    #[inline]
+    fn encode_data_field(data_type: EsfSensorType, value: i32) -> u32 {
+        if Self::is_tick_counter(data_type) {
+            let ticks = value.unsigned_abs() & TICK_VALUE_MASK;
+            if value.is_negative() {
+                ticks | TICK_BACKWARD_BIT
+            } else {
+                ticks
+            }
+        } else {
+            (value as u32) & DATA_FIELD_MASK
         }
     }
 
@@ -243,7 +265,8 @@ impl EsfMeasData {
 
     #[inline]
     fn encode_data_block(&self) -> u32 {
-        Self::encode_magnitude_and_sign(self.data_field) | Self::encode_type_bits(self.data_type)
+        Self::encode_data_field(self.data_type, self.data_field)
+            | Self::encode_type_bits(self.data_type)
     }
 
     pub fn extend_to<T>(&self, out: &mut T) -> usize
@@ -265,32 +288,15 @@ impl EsfMeasData {
 
     pub fn value(&self) -> SensorData {
         match self.data_type {
-            EsfSensorType::FrontLeftWheelTicks
-            | EsfSensorType::FrontRightWheelTicks
-            | EsfSensorType::RearLeftWheelTicks
-            | EsfSensorType::RearRightWheelTicks
-            | EsfSensorType::SpeedTick => {
-                let tick = (self.data_field & DATA_BITMASK as i32) * (self.direction() as i32);
-                SensorData::Tick(tick)
-            },
-            EsfSensorType::Speed => {
-                let value = (self.data_field & DATA_BITMASK as i32) as f32
-                    * (self.direction() as f32)
-                    * 1e-3;
-                SensorData::Value(value)
-            },
+            data_type if Self::is_tick_counter(data_type) => SensorData::Tick(self.data_field),
+            EsfSensorType::Speed => SensorData::Value(self.data_field as f32 * 1e-3),
             EsfSensorType::GyroX | EsfSensorType::GyroY | EsfSensorType::GyroZ => {
-                let value = (self.data_field & DATA_BITMASK as i32) as f32 * 2_f32.powi(-12);
-                SensorData::Value(value)
+                SensorData::Value(self.data_field as f32 * 2_f32.powi(-12))
             },
             EsfSensorType::AccX | EsfSensorType::AccY | EsfSensorType::AccZ => {
-                let value = (self.data_field & DATA_BITMASK as i32) as f32 * 2_f32.powi(-10);
-                SensorData::Value(value)
+                SensorData::Value(self.data_field as f32 * 2_f32.powi(-10))
             },
-            EsfSensorType::GyroTemp => {
-                let value = (self.data_field & DATA_BITMASK as i32) as f32 * 1e-2;
-                SensorData::Value(value)
-            },
+            EsfSensorType::GyroTemp => SensorData::Value(self.data_field as f32 * 1e-2),
             _ => SensorData::Value(0f32),
         }
     }
@@ -431,5 +437,71 @@ impl<'a> EsfMeasBuilder<'a> {
         self.calib_tag = tag;
         self.flags = self.flags.enable_calibration_tag(tag.is_some());
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn decode(sensor: EsfSensorType, raw: u32) -> EsfMeasData {
+        let block = (((sensor as u32) << 24) | raw).to_le_bytes();
+        EsfMeasDataIter::new(&block).next().unwrap()
+    }
+
+    #[test]
+    fn signed_measurements_keep_their_sign() {
+        // -1 and the most negative value, as 24-bit two's complement
+        for (raw, expected) in [(0xFF_FFFF, -1), (0x80_0000, -0x80_0000), (5, 5)] {
+            for (sensor, scale) in [
+                (EsfSensorType::GyroX, 2_f32.powi(-12)),
+                (EsfSensorType::GyroY, 2_f32.powi(-12)),
+                (EsfSensorType::GyroZ, 2_f32.powi(-12)),
+                (EsfSensorType::AccX, 2_f32.powi(-10)),
+                (EsfSensorType::AccY, 2_f32.powi(-10)),
+                (EsfSensorType::AccZ, 2_f32.powi(-10)),
+                (EsfSensorType::GyroTemp, 1e-2),
+                (EsfSensorType::Speed, 1e-3),
+            ] {
+                let meas = decode(sensor, raw);
+                assert_eq!(meas.data_field, expected);
+                match meas.value() {
+                    SensorData::Value(value) => assert_eq!(value, expected as f32 * scale),
+                    SensorData::Tick(_) => panic!("{sensor:?} is not a tick counter"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn wheel_ticks_use_a_direction_bit() {
+        for sensor in [
+            EsfSensorType::FrontLeftWheelTicks,
+            EsfSensorType::FrontRightWheelTicks,
+            EsfSensorType::RearLeftWheelTicks,
+            EsfSensorType::RearRightWheelTicks,
+            EsfSensorType::SpeedTick,
+        ] {
+            for (raw, expected) in [(100, 100), (0x80_0000 | 100, -100)] {
+                let meas = decode(sensor, raw);
+                assert_eq!(meas.data_field, expected);
+                assert!(matches!(meas.value(), SensorData::Tick(tick) if tick == expected));
+            }
+        }
+    }
+
+    #[test]
+    fn measurement_encoding_roundtrip() {
+        for sensor in [EsfSensorType::GyroZ, EsfSensorType::RearLeftWheelTicks] {
+            for data_field in [-1234, -1, 0, 1, 1234] {
+                let meas = EsfMeasData {
+                    data_type: sensor,
+                    data_field,
+                };
+                let bytes = meas.encode_data_block().to_le_bytes();
+                let decoded = EsfMeasDataIter::new(&bytes).next().unwrap();
+                assert_eq!(decoded.data_field, data_field);
+            }
+        }
     }
 }
