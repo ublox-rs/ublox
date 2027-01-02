@@ -1346,3 +1346,38 @@ fn test_ack_ack_to_owned_can_be_moved_proto33() {
         _ => panic!(),
     };
 }
+
+const CFG_VALGET_NO_ITEMS_BYTES: [u8; 12] = [
+    0xb5, 0x62, 0x06, 0x8b, 0x04, 0x00, 0x01, 0x01, 0x00, 0x00, 0x97, 0x1c,
+];
+
+const CFG_VALGET_PART_OF_AN_ITEM_BYTES: [u8; 16] = [
+    0xb5, 0x62, 0x06, 0x8b, 0x08, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x52, 0x40, 0x2e, 0x88,
+];
+
+#[cfg(feature = "ubx_proto33")]
+#[test]
+fn test_cfg_valget_response_with_no_items_proto33() {
+    use ublox::proto33::{PacketRef, Proto33};
+    let mut parser = ublox::Parser::<_, Proto33>::default();
+    let mut it = parser.consume_ubx(&CFG_VALGET_NO_ITEMS_BYTES);
+    match it.next() {
+        Some(Ok(UbxPacket::Proto33(PacketRef::CfgValGetResponse(response)))) => {
+            assert_eq!(response.position(), 0);
+            assert_eq!(response.cfg_data().count(), 0);
+        },
+        other => panic!("expected an answer with no items, got {other:?}"),
+    }
+}
+
+#[cfg(feature = "ubx_proto33")]
+#[test]
+fn test_cfg_valget_response_with_part_of_an_item_proto33() {
+    use ublox::proto33::{PacketRef, Proto33};
+    let mut parser = ublox::Parser::<_, Proto33>::default();
+    let mut it = parser.consume_ubx(&CFG_VALGET_PART_OF_AN_ITEM_BYTES);
+    assert!(matches!(
+        it.next(),
+        Some(Ok(UbxPacket::Proto33(PacketRef::Unknown(_))))
+    ));
+}
