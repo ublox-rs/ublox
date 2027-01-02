@@ -224,6 +224,14 @@ macro_rules! from_cfg_v_bytes {
             ),
         }
     };
+    ($buf:expr, CfgPmOperateMode) => {
+        match $buf[0] {
+            0 => CfgPmOperateMode::Full,
+            1 => CfgPmOperateMode::PsmOo,
+            2 => CfgPmOperateMode::PsmCt,
+            _ => unreachable!("CFG-PM-OPERATEMODE value not supported by protocol specification"),
+        }
+    };
 }
 
 macro_rules! into_cfg_kv_bytes {
@@ -342,6 +350,11 @@ macro_rules! into_cfg_kv_bytes {
       ])
     };
     ($this:expr, NavDynamicModel) => {
+      into_cfg_kv_bytes!(@inner [
+          $this.0 as u8
+      ])
+    };
+    ($this:expr, CfgPmOperateMode) => {
       into_cfg_kv_bytes!(@inner [
           $this.0 as u8
       ])
@@ -1758,6 +1771,58 @@ cfg_val! {
   SfOdoImu2VrpLaZ, 0x30070014, i16,
   /// Do not use directional information
   SfOdoDisDirInfo, 0x1007001c, bool,
+
+  // CFG-PM-*
+  /// General mode of operation
+  ///
+  /// Setting this to either Long Interval Tracking (`PsmOo`) or LEAP (`PsmCt`) will turn the
+  /// corresponding mode on. Setting this to `Full` will turn any PSM off.
+  PmOperateMode, 0x20d00001, CfgPmOperateMode,
+  /// Position update period for Long Interval Tracking (s)
+  ///
+  /// Allowed range: >= 5 s and smaller than the number of seconds in a week.
+  /// If set to 0, the receiver will never retry a fix and will wait for external events.
+  PmPosUpdatePeriod, 0x40d00002, u32,
+  /// Maximum time to spend in Acquisition state (s)
+  ///
+  /// If 0: bound disabled.
+  PmMaxAcqTime, 0x20d00007, u8,
+  /// Update ephemeris regularly
+  ///
+  /// Disable to not wake up to update ephemeris data; enable adds extra wakeup cycles to update
+  /// the ephemeris data.
+  PmUpdateEph, 0x10d0000a, bool,
+  /// EXTINT pin control (Wake)
+  ///
+  /// Enable to keep receiver awake as long as selected EXTINT pin is "high".
+  PmExtintWake, 0x10d0000c, bool,
+  /// EXTINT pin control (Backup)
+  ///
+  /// Enable to force receiver into BACKUP mode when selected EXTINT pin is "low".
+  PmExtintBackup, 0x10d0000d, bool,
+  /// EXTINT pin control (Inactive)
+  ///
+  /// Enable to force backup in case EXTINT pin is inactive for time longer than
+  /// `CFG-PM-EXTINTINACTIVITY`.
+  PmExtintInactive, 0x10d0000e, bool,
+  /// Inactivity time out on EXTINT pin if enabled (ms, scale 0.001 s)
+  PmExtintInactivity, 0x40d0000f, u32,
+  /// Limit peak current
+  PmLimitPeakCurr, 0x10d00010, bool,
+  /// Time between automatic SOS BACKUP operations (min)
+  ///
+  /// Defines the maximum time between automatic SOS (save-on-shutdown) BACKUP operations in
+  /// minutes. If set to 0, automatic SOS BACKUP feature is disabled.
+  PmAutoSavePeriod, 0x20d0001d, u8,
+  /// Enable the selective L5 mode
+  ///
+  /// Automatically toggle L5 tracking based on environmental and signal conditions to achieve
+  /// the best balance of accuracy and power consumption.
+  PmSelectiveL5, 0x10d0001e, bool,
+  /// Acquisition period used if the receiver previously failed to achieve a position fix (s)
+  ///
+  /// If set to 0, the retry interval is the same as `CFG-PM-POSUPDATEPERIOD`.
+  PmPosRetryPeriod, 0x40d00021, u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1785,6 +1850,18 @@ pub enum TModePosType {
     ECEF = 0,
     /// Lat/Lon/Height position
     LLH = 1,
+}
+
+/// Power management operating mode (`CFG-PM-OPERATEMODE`)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum CfgPmOperateMode {
+    /// Normal operation, no power save mode active (`FULL`)
+    Full = 0,
+    /// Power save mode on/off / Long Interval Tracking (`PSMOO`)
+    PsmOo = 1,
+    /// Power save mode cyclic tracking / LEAP (`PSMCT`)
+    PsmCt = 2,
 }
 
 #[cfg(test)]
@@ -1877,5 +1954,19 @@ mod tests {
         assert_eq!(CfgKey::SignalQzssL5Ena as u32, 0x10310017);
         assert_eq!(CfgKey::SignalNavicEna as u32, 0x10310026);
         assert_eq!(CfgKey::SignalNavicL5Ena as u32, 0x1031001d);
+    }
+
+    #[test]
+    fn pm_operate_mode_round_trips() {
+        for mode in [
+            CfgPmOperateMode::Full,
+            CfgPmOperateMode::PsmOo,
+            CfgPmOperateMode::PsmCt,
+        ] {
+            let val = CfgVal::PmOperateMode(mode);
+            let mut buf = [0u8; 5];
+            assert_eq!(val.write_to(&mut buf), 5);
+            assert_eq!(CfgVal::parse(&buf), Some(val));
+        }
     }
 }
