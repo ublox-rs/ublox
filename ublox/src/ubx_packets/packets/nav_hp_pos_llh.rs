@@ -50,16 +50,16 @@ struct NavHpPosLlh {
     #[ubx(map_type = f64, scale = 1e-9, alias = lat_hp_degrees)]
     lat_hp: i8,
 
-    /// High precision component of height above ellipsoid
-    /// Must be in the range -9..+9
+    /// High precision component of height above ellipsoid [m]
+    /// Must be in the range -9..+9 (0.1 mm)
     /// Precise height in mm = height + (heightHp * 0.1)
-    #[ubx(map_type = f64, scale = 1e-1)]
+    #[ubx(map_type = f64, scale = 1e-4)]
     height_hp_meters: i8,
 
-    /// High precision component of height above mean sea level
-    /// Must be in range -9..+9
+    /// High precision component of height above mean sea level [m]
+    /// Must be in range -9..+9 (0.1 mm)
     /// Precise height in mm = hMSL + (hMSLHp * 0.1)
-    #[ubx(map_type = f64, scale = 1e-1)]
+    #[ubx(map_type = f64, scale = 1e-4)]
     height_hp_msl: i8,
 
     /// Horizontal accuracy estimate (mm)
@@ -133,3 +133,26 @@ macro_rules! impl_to_lla {
 
 impl_to_lla!(NavHpPosLlhRef<'_>);
 impl_to_lla!(NavHpPosLlhOwned);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn high_precision_height_is_in_meters() {
+        let mut payload = [0u8; 36];
+        // height = 1000 mm, hMSL = 2000 mm
+        payload[16..20].copy_from_slice(&1000i32.to_le_bytes());
+        payload[20..24].copy_from_slice(&2000i32.to_le_bytes());
+        // heightHp = 5, hMSLHp = -3, in 0.1 mm
+        payload[26] = 5i8 as u8;
+        payload[27] = -3i8 as u8;
+
+        assert_eq!(Ok(()), <NavHpPosLlhRef>::validate(&payload));
+        let packet = NavHpPosLlhRef(&payload);
+
+        assert!((packet.height_meters() + packet.height_hp_meters() - 1.0005).abs() < 1e-9);
+        assert!((packet.height_msl() + packet.height_hp_msl() - 1.9997).abs() < 1e-9);
+        assert!((packet.to_lla().alt - 1.9997).abs() < 1e-9);
+    }
+}
